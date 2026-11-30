@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -69,6 +70,7 @@ import org.polyfrost.oneconfig.api.ui.v1.components.EscapeCloses
 import org.polyfrost.oneconfig.api.ui.v1.components.IconButton
 import org.polyfrost.oneconfig.api.ui.v1.components.ScrollContainer
 import org.polyfrost.oneconfig.api.ui.v1.components.SearchField
+import org.polyfrost.oneconfig.api.ui.v1.components.SearchShortcutFocuses
 import org.polyfrost.oneconfig.api.ui.v1.components.SectionHeader
 import org.polyfrost.oneconfig.api.ui.v1.components.Select
 import org.polyfrost.oneconfig.api.ui.v1.components.TabItem
@@ -121,6 +123,8 @@ internal fun SettingsBody(parent: () -> Screen?, modifier: Modifier = Modifier) 
     var category by remember { mutableStateOf(restored.category) }
     val tabs = remember { mutableStateMapOf<String, String>().apply { restored.tab?.let { put(restored.category, it) } } }
     var query by remember { mutableStateOf("") }
+    val searchFocus = remember { FocusRequester() }
+    SearchShortcutFocuses(searchFocus)
     val focus = remember { SettingsFocus() }
     val node = nodes.firstOrNull { it.id == category } ?: nodes.firstOrNull { it.entry.external == null } ?: nodes.first()
     val tab = node.tabs.firstOrNull { it.id == tabs[node.id] && it.entry.external == null }
@@ -157,7 +161,7 @@ internal fun SettingsBody(parent: () -> Screen?, modifier: Modifier = Modifier) 
     if (searching) EscapeCloses { query = "" }
     Row(modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(Modifier.width(RailWidth).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SearchField(query, { query = it.take(MAX_QUERY) }, Modifier.fillMaxWidth(), placeholder = "Search settings", size = ControlSize.Regular)
+            SearchField(query, { query = it.take(MAX_QUERY) }, Modifier.fillMaxWidth(), placeholder = "Search settings", size = ControlSize.Regular, focusRequester = searchFocus)
             SettingsRail(nodes.map { it.entry }, if (searching) "" else node.id, activate, Modifier.fillMaxWidth().weight(1f))
         }
         Divider(vertical = true)
