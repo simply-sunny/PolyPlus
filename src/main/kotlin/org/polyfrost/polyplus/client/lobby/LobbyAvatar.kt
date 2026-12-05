@@ -151,6 +151,7 @@ class LobbyAvatar(
         val waiting = arrival == Arrival.WAITING
         val moving = stepArrival()
         if (!moving && arrival == Arrival.LANDED) followBody()
+        swimStroke()
         super.tick()
         if (moving) {
             yBodyRot = yRot
@@ -171,6 +172,7 @@ class LobbyAvatar(
 
     override fun tick() {
         if (!moving && arrival == Arrival.LANDED) followBody()
+        swimStroke()
         super.tick()
         if (moving) {
             yBodyRot = yRot
@@ -248,6 +250,61 @@ class LobbyAvatar(
         return velocityY
     }
     *///?}
+
+    val grounded: Boolean
+        //? if > 1.8.9 {
+        get() = onGround()
+        //?} else {
+        /*get() = onGround
+        *///?}
+
+    private class Stroke(val yaw: Float, val pace: Float, val up: Boolean)
+
+    private var stroke: Stroke? = null
+    private var jump = false
+
+    val riding: Boolean
+        //? if > 1.8.9 {
+        get() = isPassenger
+        //?} else {
+        /*get() = vehicle != null
+        *///?}
+
+    fun leapUp(): Boolean {
+        if (!grounded) return false
+        jump = true
+        return true
+    }
+
+    fun paddle(yaw: Float, pace: Float, up: Boolean) {
+        stroke = Stroke(yaw, pace, up)
+    }
+
+    private fun swimStroke() {
+        if (jump) {
+            //? if > 1.8.9 {
+            deltaMovement = Vec3(deltaMovement.x, JUMP_LIFT, deltaMovement.z)
+            //?} else {
+            /*velocityY = JUMP_LIFT
+            *///?}
+            jump = false
+        }
+        val next = stroke ?: return
+        stroke = null
+        val yaw = next.yaw
+        val pace = next.pace
+        val up = next.up
+        yRot = yaw
+        yBodyRot = yaw
+        val input = INPUT * pace
+        //? if > 1.8.9 {
+        if (up) deltaMovement = deltaMovement.add(0.0, SWIM_LIFT, 0.0)
+        travel(Vec3(0.0, 0.0, input.toDouble()))
+        //?} else {
+        /*if (up) velocityY += SWIM_LIFT
+        moveRelative(0f, input)
+        *///?}
+    }
 
     fun burn(on: Boolean) {
         //? if > 1.8.9 {
@@ -401,6 +458,9 @@ class LobbyAvatar(
         private const val PROJECTION_SECONDS = 1.5
         private const val SPRINT_STEP = 0.12
         private const val HURT_TICKS = 10
+        private const val INPUT = 0.98f
+        private const val SWIM_LIFT = 0.04
+        private const val JUMP_LIFT = 0.42
         private const val CRUMBS = 5
         //? if > 1.8.9 {
         private const val POOF_EVENT: Byte = 60
