@@ -10,7 +10,12 @@ internal object LobbyOdds {
     const val DRINK_FIRE_RESISTANCE_IN_LAVA = 12L
     const val CAULDRON_DOUSE = 100L
 
-    // A rail and minecart instead of the water bucket or boat
+    // Saves that replace the water bucket or boat. Strider needs lava, friend needs someone in the lobby
+    var striderSave = 5L
+    var mumboSave = 5L
+    var judelowSave = 5L
+    var ironGolemSave = 5L
+    var friendSave = 5L
     var minecartSave = 5L
 
     // Share of meals; whatever is left is cooked food

@@ -41,7 +41,9 @@ internal object LobbyKit {
         PLACE("dig.stone", 0.8f),
         EXTINGUISH("random.fizz", 0.7f),
         LAVA_EMPTY("liquid.lavapop", 0.8f),
-        LAVA_FILL("liquid.lavapop", 0.8f);
+        LAVA_FILL("liquid.lavapop", 0.8f),
+        SLIME("mob.slime.big", 0.8f),
+        PISTON("tile.piston.out", 0.8f);
 
         fun pitch(): Float = if (this == PICKUP) (Random.nextFloat() - Random.nextFloat()) * 1.4f + 2f else 1f
     }
@@ -72,6 +74,8 @@ internal object LobbyKit {
             Cue.EXTINGUISH -> SoundEvents.FIRE_EXTINGUISH
             Cue.LAVA_EMPTY -> SoundEvents.BUCKET_EMPTY_LAVA
             Cue.LAVA_FILL -> SoundEvents.BUCKET_FILL_LAVA
+            Cue.SLIME -> SoundEvents.SLIME_BLOCK_FALL
+            Cue.PISTON -> SoundEvents.PISTON_EXTEND
         }
         Minecraft.getInstance().soundManager.play(SimpleSoundInstance.forUI(event, cue.pitch(), cue.volume))
         //?} else {

@@ -238,7 +238,7 @@ object LobbyGrab {
         val ground = burn?.y ?: if (away) level?.let { LobbyEntrance.landing(it, from, from.y - lowest(it)) } else null
         val spot = if (ground == null) rest else Vec3(from.x, ground, from.z)
         val clutch = level?.takeUnless { away && ground == null }?.let { LobbyClutch.plan(it, avatar, from, spot, right, burn != null) }
-        val falling = dropping(avatar, from, spot, ground != null)
+        val falling = dropping(avatar, from, spot.add(0.0, clutch?.catchHeight ?: 0.0, 0.0), ground != null)
         drop = falling
         falling.lift = hold.v
         if (!Motion.reduced && from.y - falling.to.y >= SPIN_HEIGHT) {
@@ -519,6 +519,7 @@ object LobbyGrab {
         avatar.place(Vec3(Mth.lerp(slide, falling.from.x, rest.x), y, Mth.lerp(slide, falling.from.z, rest.z)), avatar.yBodyRot)
         avatar.yHeadRot = head
         if (clutch != null && falling.ticks - falling.elapsed <= clutch.lead) clutch.deploy()
+        clutch?.falling(falling.ticks - falling.elapsed)
         if (progress < 1.0) return
         controller(avatar).stop()
         falling.after = 0

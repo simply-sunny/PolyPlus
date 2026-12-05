@@ -119,7 +119,7 @@ object LobbyEntities {
         try {
             for (index in ticking.indices) {
                 val entity = ticking[index]
-                if (entity.isRemoved || entity.isPassenger || LobbyCats.owns(entity) || level.tickRateManager().isEntityFrozen(entity)) continue
+                if (entity.isRemoved || entity.isPassenger || LobbyCats.owns(entity) || LobbySaves.owns(entity) || level.tickRateManager().isEntityFrozen(entity)) continue
                 //? if >= 26.1
                 if (!level.isTickingEntity(entity)) continue
                 try {

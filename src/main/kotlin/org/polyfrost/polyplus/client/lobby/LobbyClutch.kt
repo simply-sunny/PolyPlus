@@ -31,11 +31,12 @@ internal class LobbyClutch private constructor(
     private val side: Vec3,
     private val burning: Boolean,
     private val fall: Double,
+    private val save: LobbySave?,
     private val cart: Boolean,
 ) {
     // 326
     private val fumbled = !burning && LobbyOdds.roll("fumbled clutch", LobbyOdds.CLUTCH_FUMBLE)
-    private val mistake = !cart && !nether && !burning && !fumbled && LobbyOdds.roll("lava bucket instead of water", LobbyOdds.LAVA_BUCKET_MISTAKE)
+    private val mistake = save == null && !cart && !nether && !burning && !fumbled && LobbyOdds.roll("lava bucket instead of water", LobbyOdds.LAVA_BUCKET_MISTAKE)
 
     private val pos: BlockPos = LobbyCompat.blockAt(spot)
     private var covered: BlockState? = null
@@ -45,7 +46,9 @@ internal class LobbyClutch private constructor(
     private var item: Entity? = null
     private var stand = spot
 
-    val lead = Random.nextInt(1, 4)
+    private val quick = Random.nextInt(1, 4)
+    val lead: Int get() = save?.lead ?: quick
+    val catchHeight: Double get() = save?.catchHeight ?: 0.0
 
     private val ride: Boolean = nether || cart
 
@@ -65,13 +68,14 @@ internal class LobbyClutch private constructor(
     private var turned: Float? = null
     private var stepped = false
 
-    val facing: Float? get() = burn?.facing ?: turned
+    val facing: Float? get() = save?.facing ?: burn?.facing ?: turned
 
-    val moved: Boolean get() = burn?.moved ?: stepped
+    val moved: Boolean get() = save?.moved ?: burn?.moved ?: stepped
 
     fun pitch(after: Int): Float? {
         val burning = burn
         return when {
+            save != null -> LOOK_DOWN.takeIf { after < 0 }
             burning != null -> burning.pitch()
             after < 0 -> LOOK_DOWN
             !ride -> LOOK_DOWN.takeIf { after < scoopAt }
@@ -79,11 +83,21 @@ internal class LobbyClutch private constructor(
         }
     }
 
-    fun draw() = hold(tool())
+    fun draw() {
+        if (save == null) hold(tool())
+    }
+
+    fun falling(remaining: Int) {
+        if (deployed) save?.falling(remaining)
+    }
 
     fun deploy() {
         if (deployed || fumbled) return
         deployed = true
+        if (save != null) {
+            save.deploy()
+            return
+        }
         if (ride) {
             if (cart) {
                 covered = level.getBlockState(pos)
@@ -108,6 +122,11 @@ internal class LobbyClutch private constructor(
             avatar.flinch()
             hold(null)
             sound(LobbyKit.Cue.FELL)
+            return
+        }
+        if (save != null) {
+            save.impact()
+            if (save.lethal) burn = LobbyBurn(level, avatar, spot, side, nether, ::abandonBoat, ::scoopLava, kit())
             return
         }
         if (!burning && !mistake) {
@@ -140,6 +159,7 @@ internal class LobbyClutch private constructor(
         return when {
             fumbled -> after >= FUMBLE_TICKS
             burning != null -> burning.tick(after)
+            save != null -> save.tick(after)
             !ride -> {
                 if (after == scoopAt) scoop()
                 after >= stowAt
@@ -149,6 +169,7 @@ internal class LobbyClutch private constructor(
     }
 
     fun clear() {
+        save?.clear()
         burn?.clear()
         drain()
         dismount()
@@ -372,7 +393,8 @@ internal class LobbyClutch private constructor(
                 val there = level.getBlockState(LobbyCompat.blockAt(to))
                 if (!there.canBeReplaced() || !there.fluidState.isEmpty) return null
             }
-            return LobbyClutch(level, avatar, to, netherScene(), side, burning, from.y - to.y, !burning && railFits(level, to))
+            val save = LobbySaves.roll(level, avatar, to, side, burning && level.getBlockState(LobbyCompat.blockAt(to.x, to.y, to.z)).`is`(Blocks.LAVA), burning)
+            return LobbyClutch(level, avatar, to, netherScene(), side, burning, from.y - to.y, save, save == null && !burning && railFits(level, to))
         }
     }
 }

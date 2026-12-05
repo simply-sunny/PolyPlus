@@ -2451,6 +2451,7 @@ object LobbyScene {
             if (driven == null) tickSceneEntities(scene.level)
             val local = scene.avatars.firstOrNull { it.isLocal }.takeIf { driven == null }
             LobbyAntics.tick(local)
+            LobbySaves.friends = scene.avatars.filterNot { it.isLocal }
             LobbyGrab.tick(scene.level, local)
             //? if > 1.8.9
             if (driven == null) LobbyCats.tick(scene.level, Motion.reduced)

@@ -94,7 +94,7 @@ internal class LobbyFetch(private val level: ClientLevel, val avatar: LobbyAvata
         return LobbyStage.canStand(level, pos) && !here.`is`(Blocks.FIRE) && !here.`is`(Blocks.SOUL_FIRE)
     }
 
-    private class WalkTo(start: Long, private val way: List<Vec3>) : LobbyMotion(start) {
+    class WalkTo(start: Long, private val way: List<Vec3>) : LobbyMotion(start) {
         private var next = 0
         private var ticks = 0
 
