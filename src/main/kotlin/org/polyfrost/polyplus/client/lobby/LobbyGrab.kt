@@ -24,6 +24,7 @@ import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
@@ -65,9 +66,23 @@ object LobbyGrab {
     private const val PULL_FULL_Y = 0.6
     private const val OFF_SCREEN = 5.0
     private const val SCREEN_EDGE = 0.9
+    private const val HEIGHT = 1.8
+    private const val CLIMB_ZONE = 0.7
+    private const val SINK_ZONE = -0.2
+    private const val CLIMB_START = 4.0
+    private const val CLIMB_TOP = 40.0
+    private const val CLIMB_ACCELERATION = 10.0
+    private const val TALL_DROP = 5.0
+    private const val SPIN_HEIGHT = 10.0
+    private const val SPIN_TICKS = 18
+    private const val SPIN_QUERY = "lobby_spin"
+    private const val FULL_TURN = 360.0
+    private const val FALL_GRAVITY = 0.08
+    private const val FALL_DRAG = 0.98
     private const val PULL_MIN_SPAN = 0.2
 
     private val DANGLE_ID = Identifier.fromNamespaceAndPath("polyplus", "lobby/dangle")
+    private val SPIN_ID = Identifier.fromNamespaceAndPath("polyplus", "lobby/spin")
 
     private val LANDINGS by lazy {
         val json = LobbyGrab::class.java.getResourceAsStream("/assets/polyplus/lobby/landing.animation.json")
@@ -89,11 +104,19 @@ object LobbyGrab {
     private var eye = Vec3(0.0, 0.0, 0.0)
     private var cameraYaw = 0f
 
-    var pivot: Vec3? = null
+    var base: Vec3? = null
         private set
+
+    val pivot: Vec3? get() = base?.add(0.0, follow(), 0.0)
+
+    private var followNow = 0.0
+    private var followLast = 0.0
+    private var followNanos = 0L
 
     var pull = 0.0
         private set
+
+    val building: Boolean get() = drop?.clutch != null
 
     private var held: Hold? = null
     private var drop: Drop? = null
@@ -103,6 +126,7 @@ object LobbyGrab {
 
     private val dangling by lazy { emote(FLAIL) }
     private val calm by lazy { emote(CALM_FLAIL) }
+    private val spinning by lazy { spinEmote() }
 
     private class Hold(val avatar: LobbyAvatar, val anchor: Vec3) {
         var neckX = 0.0
@@ -123,10 +147,17 @@ object LobbyGrab {
         var swing = 0.0
         var lastSwing = 0.0
         var tickNanos = System.nanoTime()
+        var climb = 0.0
+        var climbSpeed = 0.0
     }
 
     private class Drop(val avatar: LobbyAvatar, val from: Vec3, val to: Vec3, val ticks: Int, val hop: Double, val home: Boolean) {
         var clutch: LobbyClutch? = null
+        var path: DoubleArray? = null
+        var spinFrom = -1
+        var spinTicks = 0
+        var tickNanos = System.nanoTime()
+        var lift = 0.0
         var elapsed = 0
         var after = -1
         var landing: Emote? = null
@@ -181,7 +212,8 @@ object LobbyGrab {
         hold.perUp = perUp
         drop = null
         held = hold
-        pivot = hold.anchor
+        base = hold.anchor
+        track(0.0, true)
         pull = 0.0
         hold.startY = 1.0 - y * 2.0
         aim(hold, x, y)
@@ -215,10 +247,17 @@ object LobbyGrab {
         val rest = avatar.rest.pos
         val away = (from.x - rest.x) * (from.x - rest.x) + (from.z - rest.z) * (from.z - rest.z) > NEAR_HOME * NEAR_HOME
         val burn = if (away) level?.let { LobbyClutch.hazard(it, from) }?.takeIf { from.y - it.y > LobbyEntrance.SAFE_FALL } else null
-        val ground = burn?.y ?: if (away) level?.let { LobbyEntrance.landing(it, from) } else null
-        val falling = if (ground == null) dropping(avatar, from, rest, false) else dropping(avatar, from, Vec3(from.x, ground, from.z), true)
+        val ground = burn?.y ?: if (away) level?.let { LobbyEntrance.landing(it, from, from.y - lowest(it)) } else null
+        val spot = if (ground == null) rest else Vec3(from.x, ground, from.z)
+        val clutch = level?.takeUnless { away && ground == null }?.let { LobbyClutch.plan(it, avatar, from, spot, right, burn != null) }
+        val falling = dropping(avatar, from, spot, ground != null)
         drop = falling
-        falling.clutch = level?.takeUnless { away && ground == null }?.let { LobbyClutch.plan(it, avatar, from, falling.to, right, burn != null) }?.also {
+        falling.lift = hold.v
+        if (!Motion.reduced && from.y - falling.to.y >= SPIN_HEIGHT) {
+            falling.spinTicks = minOf(SPIN_TICKS, falling.ticks / 2)
+            falling.spinFrom = (falling.ticks - falling.spinTicks) / 3
+        }
+        falling.clutch = clutch?.also {
             controller.stop()
             it.draw()
         }
@@ -230,6 +269,7 @@ object LobbyGrab {
 
     fun tick(level: ClientLevel, avatar: LobbyAvatar?) {
         this.level = level
+        LobbyHealth.tick()
         strolling?.let {
             if (it !== avatar || it.arrival != LobbyAvatar.Arrival.ARRIVING) {
                 strolling = null
@@ -266,6 +306,7 @@ object LobbyGrab {
         drop = null
         fetch = null
         pull = 0.0
+        track(0.0, true)
         falling?.clutch?.clear()
         fetching?.let {
             it.discard()
@@ -287,6 +328,7 @@ object LobbyGrab {
         val active = hold?.avatar === avatar || drop?.avatar === avatar
         if (!active) return false
         if (hold != null) lean(hold)
+        drop?.let(::twirl)
         val clutch = drop?.clutch
         val down = clutch?.pitch(drop?.after ?: -1)
         val yaw = down?.let { clutch.facing } ?: (cameraYaw + TURN_AROUND)
@@ -301,7 +343,8 @@ object LobbyGrab {
         cancel()
         strolling = null
         level = null
-        pivot = null
+        base = null
+        track(0.0, true)
         seen = null
         visible = false
     }
@@ -332,15 +375,71 @@ object LobbyGrab {
         val follow = 1.0 - exp(-FOLLOW_RATE * TICK_SECONDS)
         hold.u += (hold.targetU - hold.u) * follow
         hold.v += (hold.targetV - hold.v) * follow
+        climb(hold)
         hold.lastSwing = hold.swing
         hold.swing = swing(hold, fromU, fromV) * if (Motion.reduced) CALM_SWING else 1.0
         hold.tickNanos = System.nanoTime()
         val avatar = hold.avatar
         val head = avatar.yHeadRot
-        avatar.place(within(avatar.rest.pos, hold.anchor.add(right.x * hold.u, hold.v, right.z * hold.u)), avatar.yBodyRot)
+        avatar.place(within(avatar.rest.pos, hold.anchor.add(right.x * hold.u, hold.climb + hold.v, right.z * hold.u)), avatar.yBodyRot)
         avatar.yHeadRot = head
         avatar.pose = Pose.STANDING
         if (controller(avatar).playing !== pose()) play(hold)
+    }
+
+    private fun climb(hold: Hold) {
+        val turn = when {
+            hold.pointerY >= CLIMB_ZONE -> 1.0
+            hold.pointerY <= SINK_ZONE && hold.climb > 0.0 -> -1.0
+            else -> 0.0
+        }
+        hold.climbSpeed = if (turn == 0.0) {
+            0.0
+        } else {
+            turn * (abs(hold.climbSpeed) + CLIMB_ACCELERATION * TICK_SECONDS).coerceIn(CLIMB_START, CLIMB_TOP)
+        }
+        val room = level?.let { ceiling(it, hold) - hold.anchor.y - MAX_LIFT } ?: 0.0
+        hold.climb = (hold.climb + hold.climbSpeed * TICK_SECONDS).coerceIn(0.0, room.coerceAtLeast(0.0))
+        track(hold.climb, false)
+    }
+
+    private fun ceiling(level: ClientLevel, hold: Hold): Double {
+        val x = hold.anchor.x + right.x * hold.u
+        val z = hold.anchor.z + right.z * hold.u
+        val limit = highest(level)
+        val from = floor(hold.anchor.y + HEIGHT).toInt()
+        val blocked = (from until limit).firstOrNull {
+            val pos = LobbyCompat.blockAt(x, it + 0.5, z)
+            !level.getBlockState(pos).getCollisionShape(level, pos).isEmpty
+        }
+        return (blocked ?: limit) - HEIGHT
+    }
+
+    private fun highest(level: ClientLevel): Int {
+        //? if > 1.8.9 {
+        return level.dimensionType().minY() + level.dimensionType().height()
+        //?} else {
+        /*return 256
+        *///?}
+    }
+
+    private fun lowest(level: ClientLevel): Int {
+        //? if > 1.8.9 {
+        return level.dimensionType().minY()
+        //?} else {
+        /*return 0
+        *///?}
+    }
+
+    private fun track(value: Double, snap: Boolean) {
+        followLast = if (snap) value else followNow
+        followNow = value
+        followNanos = System.nanoTime()
+    }
+
+    fun follow(): Double {
+        val partial = ((System.nanoTime() - followNanos) / NANOS / TICK_SECONDS).coerceIn(0.0, 1.0)
+        return Mth.lerp(partial, followLast, followNow)
     }
 
     private fun within(rest: Vec3, at: Vec3): Vec3 {
@@ -373,9 +472,22 @@ object LobbyGrab {
 
     private fun dropping(avatar: LobbyAvatar, from: Vec3, to: Vec3, home: Boolean): Drop {
         val height = (from.y - to.y).coerceAtLeast(0.0)
-        val falling = ceil(sqrt(2.0 * height / DROP_GRAVITY) / TICK_SECONDS).toInt()
+        val path = if (height > TALL_DROP) plummet(from.y, to.y) else null
+        val falling = path?.size ?: ceil(sqrt(2.0 * height / DROP_GRAVITY) / TICK_SECONDS).toInt()
         val hopping = ceil(sqrt((to.x - from.x) * (to.x - from.x) + (to.z - from.z) * (to.z - from.z)) / HOP_PACE).toInt()
-        return Drop(avatar, from, to, maxOf(MIN_DROP_TICKS, falling, hopping), (HOP - height).coerceAtLeast(0.0), home)
+        return Drop(avatar, from, to, maxOf(MIN_DROP_TICKS, falling, hopping), (HOP - height).coerceAtLeast(0.0), home).also { it.path = path }
+    }
+
+    private fun plummet(from: Double, to: Double): DoubleArray {
+        val heights = ArrayList<Double>()
+        var y = from
+        var speed = 0.0
+        while (y > to) {
+            speed = (speed - FALL_GRAVITY) * FALL_DRAG
+            y = maxOf(to, y + speed)
+            heights += y
+        }
+        return heights.toDoubleArray()
     }
 
     private fun fall(falling: Drop) {
@@ -399,10 +511,21 @@ object LobbyGrab {
             return
         }
         falling.elapsed++
+        falling.tickNanos = System.nanoTime()
+        if (falling.elapsed == falling.spinFrom) spinning?.let {
+            it.scene.query(SPIN_QUERY, 0f)
+            controller(avatar).play(it)
+        }
         val progress = (falling.elapsed.toDouble() / falling.ticks).coerceAtMost(1.0)
         val rest = falling.to
         val slide = Easing.smoothstep(progress)
-        val y = Mth.lerp(progress * progress, falling.from.y, rest.y) + falling.hop * HOP_ARC * progress * (1.0 - progress)
+        val path = falling.path
+        val y = if (path != null) {
+            path.getOrElse(falling.elapsed - 1) { rest.y }
+        } else {
+            Mth.lerp(progress * progress, falling.from.y, rest.y) + falling.hop * HOP_ARC * progress * (1.0 - progress)
+        }
+        track(base?.let { (y - it.y - falling.lift).coerceAtLeast(0.0) } ?: 0.0, false)
         val head = avatar.yHeadRot
         avatar.place(Vec3(Mth.lerp(slide, falling.from.x, rest.x), y, Mth.lerp(slide, falling.from.z, rest.z)), avatar.yBodyRot)
         avatar.yHeadRot = head
@@ -452,7 +575,7 @@ object LobbyGrab {
     private fun pose(): Emote? = if (Motion.reduced) calm else dangling
 
     private fun ours(emote: Emote?): Boolean =
-        emote != null && (emote.id == DANGLE_ID || emote === LobbyEntrance.fallPose() || LANDINGS.containsValue(emote))
+        emote != null && (emote.id == DANGLE_ID || emote.id == SPIN_ID || emote === LobbyEntrance.fallPose() || LANDINGS.containsValue(emote))
 
     private fun landing(): Emote? {
         if (Motion.reduced) return null
@@ -462,6 +585,34 @@ object LobbyGrab {
             roll < FACEPLANT_CHANCE + STICK_CHANCE -> LANDINGS["animation.lobby.stick"]
             else -> null
         }
+    }
+
+    private fun twirl(falling: Drop) {
+        if (falling.spinFrom < 0 || falling.after >= 0) return
+        val emote = controller(falling.avatar).playing?.takeIf { it === spinning } ?: return
+        val partial = ((System.nanoTime() - falling.tickNanos) / NANOS / TICK_SECONDS).coerceIn(0.0, 1.0)
+        val share = ((falling.elapsed - 1 + partial - falling.spinFrom) / falling.spinTicks).coerceIn(0.0, 1.0)
+        emote.scene.query(SPIN_QUERY, (FULL_TURN * Easing.smoothstep(share)).toFloat())
+    }
+
+    private fun spinEmote(): Emote? {
+        val json = """
+            {
+              "format_version": "1.8.0",
+              "animations": {
+                "animation.lobby.spin": {
+                  "loop": true,
+                  "animation_length": $LOOP_SECONDS,
+                  "bones": {
+                    "root": {"rotation": [0, "q.$SPIN_QUERY", 0]},
+                    "rightArm": {"rotation": [0, 0, 70]},
+                    "leftArm": {"rotation": [0, 0, -70]}
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        return EmoteBundles.fromAnimations(json) { SPIN_ID }["animation.lobby.spin"]
     }
 
     private fun lean(hold: Hold) {

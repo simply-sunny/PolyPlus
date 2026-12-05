@@ -155,6 +155,9 @@ object LobbyBlocks {
     val WATER: Block = FeatherBlocks.WATER
     val FIRE: Block = FeatherBlocks.FIRE
     val SOUL_FIRE: Block = FeatherBlocks.FIRE
+    val NETHERRACK: Block = FeatherBlocks.NETHERRACK
+    val CAULDRON: Block = FeatherBlocks.CAULDRON
+    val RAIL: Block = FeatherBlocks.RAIL
     val LAVA: Block = FeatherBlocks.LAVA
     val FLOWING_LAVA: Block = FeatherBlocks.FLOWING_LAVA
     val SNOW: Block = FeatherBlocks.SNOW_LAYER

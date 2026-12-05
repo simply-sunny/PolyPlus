@@ -1832,7 +1832,7 @@ object LobbyScene {
         var plunge = 0.0
 
         if (still) liftPull.snap(LobbyGrab.pull) else liftPull.step(LobbyGrab.pull, LIFT_PULL_RATE, elapsed)
-        val pivot = LobbyGrab.pivot
+        val pivot = LobbyGrab.base
         if (pivot != null && portrait <= 0.0 && liftPull.value > LIFT_PULL_EPSILON) {
             val look = LobbyEntrance.view(aim, yaw, pitch, CAMERA_FOV, 1.0).look
             val camera = aim.subtract(look.scale(distance))
@@ -1849,6 +1849,8 @@ object LobbyScene {
                 distance = minOf(wanted, maxOf(distance, room))
             }
         }
+
+        if (portrait <= 0.0) aim = aim.add(0.0, LobbyGrab.follow(), 0.0)
 
         if (departNanos != 0L) {
             val white = departProgress >= 1f
@@ -1934,6 +1936,7 @@ object LobbyScene {
     }
 
     private fun wallClamp(scene: Live, aim: Vec3, look: Vec3, distance: Double, elapsed: Double): Double {
+        if (LobbyGrab.building && wallReach.isFinite()) return minOf(distance, wallReach)
         val reach = LobbyStage.reach(scene.level, aim, aim.subtract(look.scale(distance + WALL_MARGIN))) - WALL_MARGIN
         val limit = reach.coerceAtLeast(MIN_WALL_DISTANCE)
         wallReach = if (limit < wallReach || !wallReach.isFinite()) limit else wallReach + (limit - wallReach) * (elapsed * WALL_RELEASE_RATE).coerceIn(0.0, 1.0)
