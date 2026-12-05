@@ -13,6 +13,11 @@ internal object LobbyOdds {
     // A rail and minecart instead of the water bucket or boat
     var minecartSave = 5L
 
+    // Share of rail pickups; whatever is left is iron
+    const val ENCHANTED_PICKAXE = 0.02
+    const val NETHERITE_PICKAXE = 0.08
+    const val DIAMOND_PICKAXE = 0.25
+
     // Share of meals; whatever is left is cooked food
     const val ENCHANTED_APPLE = 0.005
     const val ENCHANTED_APPLE_ABOUT_TO_DIE = 0.1

@@ -21,6 +21,7 @@ import net.minecraft.world.phys.Vec3
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.random.Random
 
 internal class LobbyClutch private constructor(
@@ -49,16 +50,19 @@ internal class LobbyClutch private constructor(
 
     private val ride: Boolean = nether || cart
 
-    private val scoopAt = Random.nextInt(2, 6)
+    private val scoopAt = Random.nextInt(1, FLOW_DELAY - lead)
     private val stowAt = scoopAt + Random.nextInt(3, 6)
     private val dismountAt = Random.nextInt(6, 11)
-    private val hitsNeeded = Random.nextInt(3, 8)
+    private var wear = 0f
+    private var hitAt = -1
     private var nextHit = dismountAt + Random.nextInt(2, 5)
     private var burn: LobbyBurn? = null
 
     val died: Boolean get() = burn?.died == true
-    private val itemWait = Random.nextInt(4, 8)
-    private val reachTicks = Random.nextInt(3, 6)
+    private val itemWait = Random.nextInt(10, 13)
+    private var flown = 0
+    private var mined = 0
+    private val pickaxe by lazy { LobbyPickaxe.roll() }
     private var brokenAt = -1
     private var collectedAt = -1
 
@@ -75,7 +79,7 @@ internal class LobbyClutch private constructor(
             burning != null -> burning.pitch()
             after < 0 -> LOOK_DOWN
             !ride -> LOOK_DOWN.takeIf { after < scoopAt }
-            else -> LOOK_AT_BOAT.takeIf { after >= dismountAt && collectedAt < 0 }
+            else -> LOOK_AT_BOAT.takeIf { after >= dismountAt && (collectedAt < 0 || (cart && covered != null)) }
         }
     }
 
@@ -88,7 +92,7 @@ internal class LobbyClutch private constructor(
             if (cart) {
                 covered = level.getBlockState(pos)
                 set(Blocks.RAIL.defaultBlockState())
-                sound(LobbyKit.Cue.PLACE)
+                railSound(LobbyKit.Rail.PLACE)
             }
             boat = launch()
             hold(null)
@@ -111,7 +115,7 @@ internal class LobbyClutch private constructor(
             return
         }
         if (!burning && !mistake) {
-            boat?.let(::board)
+            if (ride) boat?.let(::board) else LobbyKit.splash(level, spot, fall)
             return
         }
         if (level.getBlockState(LobbyCompat.blockAt(spot.x, spot.y, spot.z)).`is`(Blocks.LAVA)) discard() else boat?.let(::board)
@@ -150,6 +154,7 @@ internal class LobbyClutch private constructor(
 
     fun clear() {
         burn?.clear()
+        crack(NO_CRACK)
         drain()
         dismount()
         discard()
@@ -164,11 +169,49 @@ internal class LobbyClutch private constructor(
             if (after >= nextHit) punch(after)
             return after >= GIVE_UP_TICKS
         }
-        if (collectedAt >= 0) return after >= collectedAt + KEEP_TICKS
-        val since = after - brokenAt - itemWait
-        if (since >= 0) reach(since, after)
-        return after >= GIVE_UP_TICKS
+        if (collectedAt < 0) {
+            if (after >= brokenAt + itemWait) reach(after)
+            return after >= GIVE_UP_TICKS
+        }
+        if (cart && covered != null) {
+            if (after == collectedAt + 1) equip()
+            if (after >= collectedAt + KEEP_TICKS) mine(after)
+            return after >= GIVE_UP_TICKS
+        }
+        return after >= collectedAt + KEEP_TICKS
     }
+
+    private fun mine(after: Int) {
+        if (mined % SWING_TICKS == 0) {
+            swing()
+            if (pickaxe.railTicks > 1) railSound(LobbyKit.Rail.HIT)
+        }
+        mined++
+        if (mined < pickaxe.railTicks) {
+            crack(mined * CRACK_STAGES / pickaxe.railTicks)
+            return
+        }
+        crack(NO_CRACK)
+        railSound(LobbyKit.Rail.BREAK)
+        LobbyKit.shatter(level, pos, level.getBlockState(pos))
+        drain()
+        //? if > 1.8.9
+        item = spill(ItemStack(Items.RAIL))
+        brokenAt = after
+        collectedAt = -1
+        flown = 0
+    }
+
+    private fun equip() {
+        //? if > 1.8.9
+        hold(pickaxe.stack())
+    }
+
+    private fun crack(stage: Int) {
+        if (mined > 0) LobbyKit.crack(level, avatar, pos, stage)
+    }
+
+    private fun railSound(rail: LobbyKit.Rail) = LobbyKit.rail(rail)
 
     private fun scoop() {
         drain()
@@ -188,22 +231,36 @@ internal class LobbyClutch private constructor(
         avatar.setOldPosAndRot()
     }
 
-    private fun reach(since: Int, after: Int) {
+    private fun reach(after: Int) {
         val drop = item ?: run {
             collectedAt = after
             return
         }
-        val progress = ((since + 1).toDouble() / reachTicks).coerceAtMost(1.0)
-        val toX = stand.x + (drop.x - stand.x) * REACH_SHARE
-        val toZ = stand.z + (drop.z - stand.z) * REACH_SHARE
-        val hop = 4.0 * HOP * progress * (1.0 - progress)
-        avatar.place(Vec3(stand.x + (toX - stand.x) * progress, stand.y + hop, stand.z + (toZ - stand.z) * progress), facing ?: avatar.yBodyRot)
-        if (progress < 1.0) return
+        val dx = drop.x - stand.x
+        val dz = drop.z - stand.z
+        val distance = hypot(dx, dz)
+        if (distance > PICKUP_RANGE) {
+            val pace = minOf(WALK_PACE, distance - PICKUP_RANGE + REACH_SLACK) / distance
+            val step = Vec3(dx * pace, 0.0, dz * pace)
+            stand = stand.add(step.x, 0.0, step.z)
+            stepped = true
+            turned = Math.toDegrees(atan2(-dx, dz)).toFloat()
+            avatar.place(stand, turned ?: avatar.yBodyRot)
+            avatar.stride(step)
+            return
+        }
+        avatar.stride(null)
+        flown++
+        if (flown < PICKUP_TICKS) {
+            val share = 1.0 / (PICKUP_TICKS - flown + 1)
+            LobbyKit.move(drop, drop.x - dx * share, drop.y + (stand.y + CHEST - drop.y) * share, drop.z - dz * share)
+            return
+        }
         LobbyCompat.removeEntity(level, drop)
         item = null
+        flown = 0
         collectedAt = after
-        stepped = true
-        draw()
+        if (mined == 0) draw()
         sound(LobbyKit.Cue.PICKUP)
     }
 
@@ -219,15 +276,28 @@ internal class LobbyClutch private constructor(
         val vehicle = boat ?: return
         hits++
         swing()
-        sound(LobbyKit.Cue.PUNCH)
+        val charge = charge(after)
+        if (hitAt >= 0) wear = (wear - (after - hitAt)).coerceAtLeast(0f)
+        wear += (BASE_SHARE + charge * charge * (1f - BASE_SHARE)) * HIT_DAMAGE
+        hitAt = after
+        sound(if (charge > FULL_STRENGTH) LobbyKit.Cue.PUNCH_FULL else LobbyKit.Cue.PUNCH)
         nextHit = after + HIT_GAPS.random()
-        if (hits < hitsNeeded) {
+        if (wear <= BREAK_DAMAGE) {
             rock(vehicle)
             return
         }
         brokenAt = after
         discard()
-        item = spill()
+        item = spill(tool())
+    }
+
+    private fun charge(after: Int): Float {
+        //? if > 1.8.9 {
+        if (hitAt < 0) return 1f
+        return ((after - hitAt + HALF_TICK) / ATTACK_DELAY).coerceAtMost(1f)
+        //?} else {
+        /*return 1f
+        *///?}
     }
 
     private fun rock(vehicle: Entity) {
@@ -236,17 +306,17 @@ internal class LobbyClutch private constructor(
         val hull = vehicle as? VehicleEntity ?: return
         hull.hurtDir = direction
         hull.hurtTime = ROCK_TICKS
-        hull.damage = hits * HIT_DAMAGE
+        hull.damage = wear
         //?} else {
         /*val hull = vehicle as? BoatEntity ?: return
         hull.damagedSwingDirection = direction
         hull.damagedTimer = ROCK_TICKS
-        hull.damage = hits * HIT_DAMAGE
+        hull.damage = wear
         *///?}
     }
 
-    private fun spill(): Entity =
-        LobbyKit.drop(level, tool(), spot.x, spot.y + SPILL_HEIGHT, spot.z, Random.nextDouble(-SPILL, SPILL), SPILL_UP, Random.nextDouble(-SPILL, SPILL))
+    private fun spill(stack: ItemStack): Entity =
+        LobbyKit.drop(level, stack, spot.x, spot.y + SPILL_HEIGHT, spot.z, Random.nextDouble(-SPILL, SPILL), SPILL_UP, Random.nextDouble(-SPILL, SPILL))
 
     private fun tool(): ItemStack {
         val bucket = if (mistake) Items.LAVA_BUCKET else Items.WATER_BUCKET
@@ -322,13 +392,25 @@ internal class LobbyClutch private constructor(
         private const val LOOK_DOWN = 80f
         private const val LOOK_AT_BOAT = 45f
         private const val HIT_DAMAGE = 10f
+        private const val BREAK_DAMAGE = 40f
+        private const val BASE_SHARE = 0.2f
+        private const val HALF_TICK = 0.5f
+        private const val ATTACK_DELAY = 5f
+        private const val FULL_STRENGTH = 0.9f
+        private const val FLOW_DELAY = 5
         private const val ROCK_TICKS = 10
         private const val BESIDE = 1.25
-        private const val REACH_SHARE = 0.7
-        private const val HOP = 0.25
+        private const val PICKUP_RANGE = 1.3
+        private const val REACH_SLACK = 0.05
+        private const val WALK_PACE = 0.2158
+        private const val PICKUP_TICKS = 3
+        private const val CHEST = 0.8
+        private const val SWING_TICKS = 4
+        private const val CRACK_STAGES = 10
+        private const val NO_CRACK = -1
         private const val KEEP_TICKS = 4
-        private const val GIVE_UP_TICKS = 120
-        private const val SPILL = 0.05
+        private const val GIVE_UP_TICKS = 200
+        private const val SPILL = 0.1
         private const val SPILL_UP = 0.2
         private const val SPILL_HEIGHT = 0.25
         private const val LAVA_SURFACE = 0.65
