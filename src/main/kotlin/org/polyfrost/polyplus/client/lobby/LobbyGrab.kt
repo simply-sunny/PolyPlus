@@ -7,6 +7,11 @@ import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.resources.Identifier
 import net.minecraft.util.Mth
 import net.minecraft.world.entity.Pose
+//? if > 1.8.9 {
+import net.minecraft.world.entity.item.ItemEntity
+//?} else {
+/*import net.minecraft.entity.ItemEntity
+*///?}
 import net.minecraft.world.phys.Vec3
 import org.polyfrost.design.ui.a11y.Motion
 import org.polyfrost.polyplus.client.cosmetics.access.PlayerEmotesAccess
@@ -26,7 +31,7 @@ import kotlin.random.Random
 object LobbyGrab {
     private const val NANOS = 1_000_000_000.0
     private const val TICK_SECONDS = 0.05
-    private const val NECK = 1.4
+    const val NECK = 1.4
     private const val ROD = 0.85
     private const val GRAVITY = 30.0
     private const val DAMPING = 0.8
@@ -35,7 +40,7 @@ object LobbyGrab {
     private const val FOLLOW_RATE = 16.0
     private const val MAX_REACH = 10.0
     private const val MIN_LIFT = 0.45
-    private const val MAX_LIFT = 3.5
+    const val MAX_LIFT = 3.5
     private const val MIN_SCALE = 1.0e-4
     private const val DROP_GRAVITY = 32.0
     private const val MIN_DROP_TICKS = 5
@@ -57,6 +62,10 @@ object LobbyGrab {
     private const val HOP_ARC = 4.0
     private const val FACEPLANT_CHANCE = 0.1
     private const val STICK_CHANCE = 0.1
+    private const val PULL_FULL_Y = 0.6
+    private const val OFF_SCREEN = 5.0
+    private const val SCREEN_EDGE = 0.9
+    private const val PULL_MIN_SPAN = 0.2
 
     private val DANGLE_ID = Identifier.fromNamespaceAndPath("polyplus", "lobby/dangle")
 
@@ -80,9 +89,16 @@ object LobbyGrab {
     private var eye = Vec3(0.0, 0.0, 0.0)
     private var cameraYaw = 0f
 
+    var pivot: Vec3? = null
+        private set
+
+    var pull = 0.0
+        private set
+
     private var held: Hold? = null
     private var drop: Drop? = null
     private var strolling: LobbyAvatar? = null
+    private var fetch: LobbyFetch? = null
     private var level: ClientLevel? = null
 
     private val dangling by lazy { emote(FLAIL) }
@@ -97,6 +113,9 @@ object LobbyGrab {
         var v = 0.0
         var targetU = 0.0
         var targetV = MIN_LIFT
+        var startY = 0.0
+        var pointerX = 0.0
+        var pointerY = 0.0
         var bobU = 0.0
         var bobV = -ROD
         var lastBobU = 0.0
@@ -107,6 +126,7 @@ object LobbyGrab {
     }
 
     private class Drop(val avatar: LobbyAvatar, val from: Vec3, val to: Vec3, val ticks: Int, val hop: Double, val home: Boolean) {
+        var clutch: LobbyClutch? = null
         var elapsed = 0
         var after = -1
         var landing: Emote? = null
@@ -151,6 +171,9 @@ object LobbyGrab {
         if (abs(perRight) < MIN_SCALE || abs(perUp) < MIN_SCALE) return false
         if (avatar.arrival != LobbyAvatar.Arrival.LANDED) avatar.halt()
         strolling = null
+        fetch?.discard()
+        fetch = null
+        drop?.clutch?.clear()
         val hold = Hold(avatar, avatar.position())
         hold.neckX = neckX
         hold.neckY = neckY
@@ -158,6 +181,9 @@ object LobbyGrab {
         hold.perUp = perUp
         drop = null
         held = hold
+        pivot = hold.anchor
+        pull = 0.0
+        hold.startY = 1.0 - y * 2.0
         aim(hold, x, y)
         play(hold)
         return true
@@ -165,6 +191,18 @@ object LobbyGrab {
 
     fun drag(x: Double, y: Double) {
         held?.let { aim(it, x, y) }
+    }
+
+    fun sightPivot(x: Double, y: Double, upY: Double, sideX: Double) {
+        val hold = held ?: return
+        val right = (sideX - x) / LobbyAntics.HALF_WIDTH
+        val up = upY - y
+        if (abs(right) < MIN_SCALE || abs(up) < MIN_SCALE) return
+        hold.neckX = x
+        hold.neckY = y
+        hold.perRight = right
+        hold.perUp = up
+        retarget(hold)
     }
 
     fun release() {
@@ -176,13 +214,19 @@ object LobbyGrab {
         val from = avatar.position()
         val rest = avatar.rest.pos
         val away = (from.x - rest.x) * (from.x - rest.x) + (from.z - rest.z) * (from.z - rest.z) > NEAR_HOME * NEAR_HOME
-        val ground = if (away) level?.let { LobbyEntrance.landing(it, from) } else null
-        drop = if (ground == null) dropping(avatar, from, rest, false) else dropping(avatar, from, Vec3(from.x, ground, from.z), true)
+        val burn = if (away) level?.let { LobbyClutch.hazard(it, from) }?.takeIf { from.y - it.y > LobbyEntrance.SAFE_FALL } else null
+        val ground = burn?.y ?: if (away) level?.let { LobbyEntrance.landing(it, from) } else null
+        val falling = if (ground == null) dropping(avatar, from, rest, false) else dropping(avatar, from, Vec3(from.x, ground, from.z), true)
+        drop = falling
+        falling.clutch = level?.takeUnless { away && ground == null }?.let { LobbyClutch.plan(it, avatar, from, falling.to, right, burn != null) }?.also {
+            controller.stop()
+            it.draw()
+        }
     }
 
     fun homeward(avatar: LobbyAvatar): Boolean = strolling === avatar
 
-    fun handling(avatar: LobbyAvatar): Boolean = held?.avatar === avatar || drop?.avatar === avatar || strolling === avatar
+    fun handling(avatar: LobbyAvatar): Boolean = held?.avatar === avatar || drop?.avatar === avatar || strolling === avatar || fetch?.avatar === avatar
 
     fun tick(level: ClientLevel, avatar: LobbyAvatar?) {
         this.level = level
@@ -199,6 +243,17 @@ object LobbyGrab {
             if (avatar === hold.avatar && usable(avatar)) step(hold) else cancel()
             return
         }
+        fetch?.let {
+            if (avatar !== it.avatar || !usable(it.avatar)) {
+                cancel()
+            } else if (it.step()) {
+                fetch = null
+                walkHome(it.avatar)
+            } else if (it.avatar.arrival == LobbyAvatar.Arrival.ARRIVING) {
+                strolling = it.avatar
+            }
+            return
+        }
         val falling = drop ?: return
         if (avatar === falling.avatar && usable(avatar)) fall(falling) else cancel()
     }
@@ -206,9 +261,17 @@ object LobbyGrab {
     fun cancel() {
         val hold = held
         val falling = drop
+        val fetching = fetch
         held = null
         drop = null
-        val avatar = hold?.avatar ?: falling?.avatar ?: return
+        fetch = null
+        pull = 0.0
+        falling?.clutch?.clear()
+        fetching?.let {
+            it.discard()
+            it.avatar.halt()
+        }
+        val avatar = hold?.avatar ?: falling?.avatar ?: fetching?.avatar ?: return
         val controller = controller(avatar)
         if (ours(controller.playing)) controller.stop()
         avatar.pose = Pose.STANDING
@@ -224,10 +287,12 @@ object LobbyGrab {
         val active = hold?.avatar === avatar || drop?.avatar === avatar
         if (!active) return false
         if (hold != null) lean(hold)
-        val yaw = cameraYaw + TURN_AROUND
+        val clutch = drop?.clutch
+        val down = clutch?.pitch(drop?.after ?: -1)
+        val yaw = down?.let { clutch.facing } ?: (cameraYaw + TURN_AROUND)
         val head = avatar.position().add(0.0, HEAD_HEIGHT, 0.0)
         val flat = sqrt((eye.x - head.x) * (eye.x - head.x) + (eye.z - head.z) * (eye.z - head.z))
-        val pitch = -Math.toDegrees(atan2(eye.y - head.y, flat)).toFloat()
+        val pitch = down ?: -Math.toDegrees(atan2(eye.y - head.y, flat)).toFloat()
         avatar.gaze.aim(yaw, pitch, yaw, true)
         return true
     }
@@ -236,6 +301,7 @@ object LobbyGrab {
         cancel()
         strolling = null
         level = null
+        pivot = null
         seen = null
         visible = false
     }
@@ -246,12 +312,18 @@ object LobbyGrab {
     private fun controller(avatar: LobbyAvatar): EmoteController = (avatar as PlayerEmotesAccess).`polyplus$emoteController`()
 
     private fun aim(hold: Hold, x: Double, y: Double) {
-        val ndcX = x * 2.0 - 1.0
-        val ndcY = 1.0 - y * 2.0
+        hold.pointerX = (x * 2.0 - 1.0).coerceIn(-SCREEN_EDGE, SCREEN_EDGE)
+        hold.pointerY = (1.0 - y * 2.0).coerceAtMost(SCREEN_EDGE)
+        val span = (PULL_FULL_Y - hold.startY).coerceAtLeast(PULL_MIN_SPAN)
+        pull = ((hold.pointerY - hold.startY) / span).coerceIn(0.0, 1.0)
+        retarget(hold)
+    }
+
+    private fun retarget(hold: Hold) {
         val rest = hold.avatar.rest.pos
         val shift = (hold.anchor.x - rest.x) * right.x + (hold.anchor.z - rest.z) * right.z
-        hold.targetU = ((ndcX - hold.neckX) / hold.perRight).coerceIn(-MAX_REACH - shift, MAX_REACH - shift)
-        hold.targetV = ((ndcY - hold.neckY) / hold.perUp).coerceIn(MIN_LIFT, MAX_LIFT)
+        hold.targetU = ((hold.pointerX - hold.neckX) / hold.perRight).coerceIn(-MAX_REACH - shift, MAX_REACH - shift)
+        hold.targetV = ((hold.pointerY - hold.neckY) / hold.perUp).coerceIn(MIN_LIFT, MAX_LIFT)
     }
 
     private fun step(hold: Hold) {
@@ -308,7 +380,17 @@ object LobbyGrab {
 
     private fun fall(falling: Drop) {
         val avatar = falling.avatar
+        val clutch = falling.clutch
         if (falling.after >= 0) {
+            if (clutch != null) {
+                if (!clutch.tick(++falling.after)) return
+                val back = falling.home || clutch.moved
+                val loot = clutch.takeLoot()
+                clutch.clear()
+                drop = null
+                if (clutch.died) comeBack(avatar, loot) else if (back) walkHome(avatar)
+                return
+            }
             if (falling.landing != null && controller(avatar).playing === falling.landing) return
             if (++falling.after == SQUASH_TICKS) avatar.pose = Pose.STANDING
             if (falling.after < if (falling.home) SQUASH_TICKS + DAZE_TICKS else SQUASH_TICKS) return
@@ -324,7 +406,15 @@ object LobbyGrab {
         val head = avatar.yHeadRot
         avatar.place(Vec3(Mth.lerp(slide, falling.from.x, rest.x), y, Mth.lerp(slide, falling.from.z, rest.z)), avatar.yBodyRot)
         avatar.yHeadRot = head
+        if (clutch != null && falling.ticks - falling.elapsed <= clutch.lead) clutch.deploy()
         if (progress < 1.0) return
+        pull = 0.0
+        if (clutch != null) {
+            controller(avatar).stop()
+            falling.after = 0
+            clutch.impact()
+            return
+        }
         val landing = landing()
         if (landing == null) {
             controller(avatar).stop()
@@ -336,6 +426,13 @@ object LobbyGrab {
             falling.after = SQUASH_TICKS
         }
         if (falling.home) level?.let { LobbyEntrance.land(it, rest, falling.from.y - rest.y) }
+    }
+
+    private fun comeBack(avatar: LobbyAvatar, loot: List<ItemEntity>) {
+        val level = level ?: return
+        val rest = avatar.rest.pos
+        fetch = LobbyFetch(level, avatar, loot, Vec3(rest.x + right.x * OFF_SCREEN, rest.y, rest.z + right.z * OFF_SCREEN))
+        strolling = avatar
     }
 
     private fun walkHome(avatar: LobbyAvatar) {

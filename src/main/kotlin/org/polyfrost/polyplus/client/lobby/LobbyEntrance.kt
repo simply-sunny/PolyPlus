@@ -327,7 +327,7 @@ object LobbyEntrance {
     private const val LEVEL_MATCH = 0.01
     private const val DROP_HEIGHT = 15
 
-    private const val SAFE_FALL = 3.0
+    const val SAFE_FALL = 3.0
     private const val LANDING_PARTICLES = 150.0
     private const val LANDING_BASE = 0.2
     private const val LANDING_SPAN = 15.0
