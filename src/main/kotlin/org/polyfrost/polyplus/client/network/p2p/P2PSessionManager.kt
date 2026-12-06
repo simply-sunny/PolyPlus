@@ -36,6 +36,7 @@ import org.polyfrost.polyplus.client.network.http.responses.SessionResponse
 import org.polyfrost.polyplus.client.network.reconnectDelay
 import org.polyfrost.polyplus.client.network.websocket.PolyConnection
 import org.polyfrost.polyplus.client.party.PartyMesh
+import org.polyfrost.polyplus.client.party.PartyRaveTransport
 import org.polyfrost.polyplus.client.party.SceneTransfer
 import org.polyfrost.polyplus.client.resourcepack.HostSharedPack
 import org.polyfrost.polyplus.client.resourcepack.P2PPackTransport
@@ -261,6 +262,7 @@ object P2PSessionManager {
             if (P2PPackTransport.handlePacket(received)) return@setInboundPacketHandler
             if (PartyMesh.handlePacket(received)) return@setInboundPacketHandler
             if (SceneTransfer.handlePacket(received)) return@setInboundPacketHandler
+            if (PartyRaveTransport.handlePacket(received)) return@setInboundPacketHandler
             //? if > 1.8.9
             if (EosVoicechatBridge.handlePacket(received)) return@setInboundPacketHandler
 

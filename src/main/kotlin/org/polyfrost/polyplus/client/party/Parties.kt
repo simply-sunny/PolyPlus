@@ -18,6 +18,7 @@ object Parties {
     private val tickNames = arrayOf(
         "voice",
         "scene transfer",
+        "rave transport",
         "scene",
         "leader follow",
         "host join requests",
@@ -29,6 +30,7 @@ object Parties {
     private val tickSteps: Array<() -> Unit> = arrayOf(
         PartyVoice::tick,
         SceneTransfer::tick,
+        PartyRaveTransport::tick,
         PartyScene::tick,
         LeaderFollow::tick,
         HostJoinRequests::tick,
@@ -71,6 +73,7 @@ object Parties {
     private fun resetSession() {
         PartyVoice.leave()
         PartyPresence.reset()
+        PartyRaveTransport.reset()
         PartyRepository.reset()
     }
 }
